@@ -22,23 +22,52 @@ def _write(path: Path, data: dict) -> None:
     path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
 
 
+def _print_analysis(a: dict) -> None:
+    print(f"\nCLAIM: {a['claim']}")
+    print("\n1. CLIMATE ANALYSIS")
+    width = max(len("Original expression"), *(len(t["expression"]) for t in a["key_terms"]))
+    print(f"  {'Original expression':<{width}}  Expanded interpretation")
+    for t in a["key_terms"]:
+        print(f"  {t['expression']:<{width}}  {t['interpretation']}")
+    print(f"\n  Expanded claim: {a['expanded_claim']}")
+    print("\n2. QUESTIONS ARISING FROM THE CLAIM")
+    for q in a["questions"]:
+        print(f"  - {q}")
+    print("\n3. IMPLIED AND DEBATABLE ARGUMENTS")
+    for i, arg in enumerate(a["arguments"], 1):
+        print(f"  Argument {i:02d}: {arg}")
+
+
+STANCE_HEADINGS = (("supports", "In favour"), ("refutes", "Against"), ("context", "Context"))
+
+
+def _print_finding(f: dict) -> None:
+    p = f["pages"]
+    page = f"p.{p[0]}" if len(p) == 1 else f"pp.{p[0]}-{p[-1]}"
+    tags = [t for t in (f.get("likelihood"), f.get("confidence") and f"{f['confidence']} confidence",
+                        "stated as fact" if f.get("stated_as_fact") else None) if t]
+    extra = f"  [{'; '.join(tags)}]" if tags else ""
+    print(f"    - {f['statement']}\n      \"{f['quote']}\" ({f.get('label') or f['document']}, {page}){extra}")
+    for o in f.get("also_in", []):
+        print(f"        also in {o['document']}, p.{o['pages'][0]}")
+
+
 def _print_evidence(result: dict) -> None:
+    print("\n4. SCIENTIFIC EVIDENCE ON THE IMPLIED ARGUMENTS")
+    if result.get("plan_error"):
+        print(f"  ({result['plan_error']})")
     for e in result["evidence"]:
-        print(f"\n[{e['about']}] {e['query']}")
-        for f in e["findings"]:
-            p = f["pages"]
-            page = f"p.{p[0]}" if len(p) == 1 else f"pp.{p[0]}-{p[-1]}"
-            tags = [t for t in (f.get("stance"), f.get("likelihood"),
-                                f.get("confidence") and f"{f['confidence']} confidence",
-                                "stated as fact" if f.get("stated_as_fact") else None) if t]
-            extra = f"  [{'; '.join(tags)}]" if tags else ""
-            print(f"  - {f['statement']}\n    \"{f['quote']}\" ({f['document']}, {page}){extra}")
-            for o in f.get("also_in", []):
-                print(f"      also in {o['document']}, p.{o['pages'][0]}")
+        print(f"\n  Argument {e['argument_id'][1:]}: {e['argument']}")
+        for stance, heading in STANCE_HEADINGS:
+            found = [f for f in e["findings"] if (f.get("stance") or "context") == stance]
+            if found:
+                print(f"   {heading}:")
+                for f in found:
+                    _print_finding(f)
         if e.get("error"):
-            print(f"  (model error: {e['error']})")
+            print(f"   (model error: {e['error']})")
         elif not e["findings"]:
-            print("  (no verified evidence in the indexed documents)")
+            print("   (no verified evidence in the indexed documents)")
 
 
 # ---- commands ----
@@ -57,7 +86,7 @@ def cmd_analyze(args):
     analysis = analyze(args.claim)
     out = _new_run_dir(args.claim) / "analysis.json"
     _write(out, analysis.to_dict())
-    print(json.dumps(analysis.to_dict(), indent=2, ensure_ascii=False))
+    _print_analysis(analysis.to_dict())
     print(f"\nSaved: {out}", file=sys.stderr)
 
 
@@ -78,6 +107,7 @@ def cmd_run(args):
     run_dir = _new_run_dir(args.claim)
     analysis = analyze(args.claim)
     _write(run_dir / "analysis.json", analysis.to_dict())
+    _print_analysis(analysis.to_dict())
     result = run_evidence(analysis)
     _write(run_dir / "evidence.json", result)
     _print_evidence(result)
@@ -105,15 +135,15 @@ def main(argv=None):
 
     sub.add_parser("check-index", help="verify the index is consistent").set_defaults(func=cmd_check)
 
-    s = sub.add_parser("analyze", help="analyze a claim (pipeline 1)")
+    s = sub.add_parser("analyze", help="stages 1-3: climate analysis, questions, implied arguments")
     s.add_argument("claim")
     s.set_defaults(func=cmd_analyze)
 
-    s = sub.add_parser("evidence", help="find evidence for a saved analysis.json (pipeline 2)")
+    s = sub.add_parser("evidence", help="stage 4: evidence for and against the arguments of a saved analysis.json")
     s.add_argument("analysis")
     s.set_defaults(func=cmd_evidence)
 
-    s = sub.add_parser("run", help="analyze + evidence in one go")
+    s = sub.add_parser("run", help="all four stages in one go")
     s.add_argument("claim")
     s.set_defaults(func=cmd_run)
 

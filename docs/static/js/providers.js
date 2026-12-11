@@ -15,9 +15,13 @@ export const PROVIDERS = {
     label: 'Anthropic', kind: 'anthropic', baseUrl: 'https://api.anthropic.com',
     help: 'Use a Claude model id from your Anthropic account.',
   },
+  openrouter: {
+    label: 'OpenRouter', kind: 'openai', baseUrl: 'https://openrouter.ai/api/v1',
+    help: 'Model ids look like provider/model-name.',
+  },
   custom: {
     label: 'Other OpenAI-compatible server', kind: 'openai', baseUrl: '',
-    help: 'Enter "https://gepeto.bsc.es/" for Gepeto server ' +
+    help: 'Gepeto: https://gepeto.bsc.es/api (everything before /chat/completions). ' +
           'Ollama: http://localhost:11434/v1. The server must allow requests from this page (CORS), ' +
           'and be reachable from your browser.',
   },

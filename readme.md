@@ -1,11 +1,22 @@
 # Climate Claims
 
-Type a claim about climate change (e.g. *"The climate has always changed"*). The tool:
+Type a claim about climate change (e.g. *"The climate has always changed"*). The tool
+works through four stages:
 
-1. **Analyses the claim**: what it says literally, what it implies, what is ambiguous,
-   what it takes for granted, and whether its premise supports its conclusion.
-2. **Finds evidence** in the IPCC AR6 documents as word-for-word quotes with the PDF page.
-   A quote is kept only if it really appears in the passage it cites.
+1. **Climate analysis**: expands the claim in context. A table gives each key expression
+   and its literal, expanded interpretation, followed by the expanded claim.
+2. **Questions arising from the claim**: the scientific and analytical questions that
+   need investigating.
+3. **Implied and debatable arguments**: what someone might derive from the claim in the
+   wider climate debate (Argument 01, Argument 02 ...).
+4. **Scientific evidence** for and against each implied argument, as word-for-word quotes
+   from the IPCC AR6 documents with the PDF page. A quote is kept only if it really
+   appears in the passage it cites.
+
+Stages 1 to 3 come from one model call (`prompts/analyze.md`, which uses
+*"The climate has always changed"* as its worked example; the same example is the test
+fixture in `tests/fixtures/`). Stage 4 plans a search per argument (`prompts/plan.md`),
+retrieves passages and extracts verified quotes (`prompts/evidence.md`).
 
 It runs as a **web page** (GitHub Pages, no backend) and as a **command-line tool**.
 Both use the same prompts and the same verification.
@@ -45,12 +56,12 @@ uv sync                      # or: pip install -e .
 cp .env.example .env         # fill in provider, base URL, key, model
 claims index                 # build data/index from data/raw (--rebuild to start over)
 claims check-index           # verify the index
-claims run "The climate has always changed"   # analysis + evidence -> runs/<date>_<claim>/
+claims run "The climate has always changed"   # all four stages -> runs/<date>_<claim>/
 claims export-web            # regenerate docs/data for the web page
 ```
 
-Other commands: `claims analyze "<claim>"` (stage 1) and
-`claims evidence runs/<run>/analysis.json` (stage 2).
+Other commands: `claims analyze "<claim>"` (stages 1 to 3) and
+`claims evidence runs/<run>/analysis.json` (stage 4).
 
 ## Updating the web data
 
@@ -74,5 +85,5 @@ node --test tests/web/*.test.mjs
 
 - Evidence comes only from the IPCC AR6 documents in `data/raw/`.
 - Quotes are checked to exist in the cited passage, not to answer the question.
-  Whether a finding supports or undermines a claim is the model's judgement.
+  Whether a finding is in favour of or against an argument is the model's judgement.
 - Retrieval is purely semantic (sentence embeddings), with no keyword search or reranking.
