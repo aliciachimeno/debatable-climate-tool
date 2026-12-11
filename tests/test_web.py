@@ -8,11 +8,8 @@ from climate_claims.web import app as web
 
 ANALYSIS = {
     "claim": "Human influence has warmed the atmosphere, ocean and land.",
-    "claim_type": "causal_attribution", "type_reason": "asserts a cause",
-    "literal_meaning": "m", "implied_argument": "i",
-    "ambiguities": [{"term_or_relation": "Human influence", "possible_meanings": ["GHG", "aerosols"]}],
-    "hidden_assumptions": ["records are reliable"],
-    "type_mismatch": {"detected": False, "premise_type": "x", "conclusion_type": "y", "explanation": "z"},
+    "key_terms": [{"expression": "Human influence", "interpretation": "greenhouse gases and aerosols"}],
+    "expanded_claim": "e", "questions": ["q"], "arguments": ["a"],
 }
 
 
@@ -27,7 +24,7 @@ def client(monkeypatch):
     monkeypatch.setattr(web, "get_retriever", lambda: object())
 
     def fake_run(analysis, retriever, on_entry=None):
-        entry = {"about": "claim", "query": analysis.claim, "findings": []}
+        entry = {"argument_id": "A01", "argument": analysis.arguments[0], "findings": []}
         on_entry(entry, 1, 1)
         return {"claim": analysis.claim, "evidence": [entry]}
 
@@ -43,7 +40,7 @@ def test_index_page_is_served(client):
 
 def test_analyze(client):
     r = client.post("/api/analyze", json={"claim": "Human influence has warmed the atmosphere."})
-    assert r.status_code == 200 and r.json()["claim_type"] == "causal_attribution"
+    assert r.status_code == 200 and r.json()["arguments"] == ["a"]
 
 
 def test_analyze_rejects_empty_claim(client):
@@ -65,7 +62,7 @@ def test_evidence_job_runs_and_can_be_polled(client):
         if state["status"] != "running":
             break
         time.sleep(0.05)
-    assert state["status"] == "done" and state["result"]["evidence"][0]["query"] == ANALYSIS["claim"]
+    assert state["status"] == "done" and state["result"]["evidence"][0]["argument"] == "a"
 
 
 def test_evidence_rejects_bad_analysis(client):

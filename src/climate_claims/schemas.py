@@ -1,54 +1,48 @@
 from dataclasses import asdict, dataclass, field
 
-CLAIM_TYPES = {"descriptive_factual", "causal_attribution", "predictive", "policy_value"}
+MAX_ARGUMENTS = 6
+
+
+def argument_id(n: int) -> str:
+    """'A01', 'A02' ... the id of the n-th implied argument (1-based)."""
+    return f"A{n:02d}"
 
 
 @dataclass
-class Ambiguity:
-    term_or_relation: str
-    possible_meanings: list[str]
-
-
-@dataclass
-class TypeMismatch:
-    detected: bool
-    premise_type: str
-    conclusion_type: str
-    explanation: str
+class KeyTerm:
+    expression: str              # the words as they appear in the claim
+    interpretation: str          # what they mean, expanded in context
 
 
 @dataclass
 class Analysis:
+    """Stages 1 to 3: what the claim says, what it makes us ask, what people derive from it."""
     claim: str
-    claim_type: str
-    type_reason: str
-    literal_meaning: str
-    implied_argument: str
-    ambiguities: list[Ambiguity]
-    hidden_assumptions: list[str]
-    type_mismatch: TypeMismatch
+    key_terms: list[KeyTerm]     # 1. climate analysis: each key expression and its expanded reading
+    expanded_claim: str          # 1. the claim rewritten with the expanded readings
+    questions: list[str]         # 2. scientific and analytical questions the claim raises
+    arguments: list[str]         # 3. implied, debatable arguments (Argument 01, 02 ...)
 
     @classmethod
     def from_dict(cls, d: dict) -> "Analysis":
         """Build from LLM output (plus a 'claim' key) or from a saved analysis.json."""
         try:
-            m = d["type_mismatch"]
             a = cls(
-                claim=d["claim"],
-                claim_type=d["claim_type"],
-                type_reason=d["type_reason"],
-                literal_meaning=d["literal_meaning"],
-                implied_argument=d["implied_argument"],
-                ambiguities=[Ambiguity(x["term_or_relation"], list(x["possible_meanings"]))
-                             for x in d["ambiguities"]],
-                hidden_assumptions=[str(h) for h in d["hidden_assumptions"]],
-                type_mismatch=TypeMismatch(bool(m["detected"]), m["premise_type"],
-                                           m["conclusion_type"], m["explanation"]),
+                claim=str(d["claim"]),
+                key_terms=[KeyTerm(str(x["expression"]).strip(), str(x["interpretation"]).strip())
+                           for x in d["key_terms"]],
+                expanded_claim=str(d["expanded_claim"]).strip(),
+                questions=[str(q).strip() for q in d["questions"] if str(q).strip()],
+                arguments=[str(x).strip() for x in d["arguments"] if str(x).strip()][:MAX_ARGUMENTS],
             )
         except (KeyError, TypeError) as e:
             raise ValueError(f"LLM output missing or invalid field: {e!r}") from e
-        if a.claim_type not in CLAIM_TYPES:
-            raise ValueError(f"Unknown claim_type: {a.claim_type!r}")
+        if not a.key_terms or not a.expanded_claim:
+            raise ValueError("The climate analysis (key terms and expanded claim) is empty")
+        if not a.questions:
+            raise ValueError("No questions were derived from the claim")
+        if not a.arguments:
+            raise ValueError("No implied arguments were derived from the claim")
         return a
 
     def to_dict(self) -> dict:
@@ -87,35 +81,18 @@ class Finding:
     confidence: str | None = None
     stated_as_fact: bool = False
     also_in: list[dict] = field(default_factory=list)   # same quote found in other documents
-    also_in: list[dict] = field(default_factory=list)   # same quote found in other documents
     stance: str | None = None           # supports | refutes | context, relative to the proposition
 
 
-# ---- evidence plan: what to look for, derived from the analysis ----
-NEED_ORIGINS = ("claim", "ambiguity", "assumption", "implied_argument")   # also the display order
+# ---- stage 4 plan: how to search the evidence for and against each implied argument ----
 STANCES = ("supports", "refutes", "context")
 
 
 @dataclass
 class EvidenceNeed:
-    """One checkable proposition derived from the analysis, and what evidence for/against it looks like."""
-    id: str
-    proposition: str
-    origin: str                  # which part of the analysis it tests (NEED_ORIGINS)
-    source_text: str             # the words in the analysis it comes from
-    supporting: str              # what a source supporting the proposition would say
-    refuting: str                # what a source refuting it would say
+    """One implied argument, and what evidence for and against it looks like."""
+    id: str                      # argument id: A01, A02 ...
+    proposition: str             # the argument, exactly as stage 3 worded it
+    supporting: str              # what a source supporting the argument would say
+    refuting: str                # what a source contradicting it would say
     queries: list[str]           # declarative retrieval queries, in the documents' vocabulary
-
-    @classmethod
-    def from_dict(cls, d: dict) -> "EvidenceNeed":
-        try:
-            proposition = str(d["proposition"]).strip()
-            origin = d["origin"]
-            queries = list(dict.fromkeys(q.strip() for q in d["queries"] if isinstance(q, str) and q.strip()))
-        except (KeyError, TypeError) as e:
-            raise ValueError(f"Invalid evidence need: {e!r}") from e
-        if not proposition or origin not in NEED_ORIGINS or not queries:
-            raise ValueError(f"Invalid evidence need: {d!r}")
-        return cls("", proposition, origin, str(d.get("source_text", "")).strip(),
-                   str(d.get("supporting", "")).strip(), str(d.get("refuting", "")).strip(), queries[:4])

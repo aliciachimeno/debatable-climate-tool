@@ -1,0 +1,19 @@
+{
+  "claim": "The climate has always changed.",
+  "key_terms": [
+    {"expression": "Always", "interpretation": "Throughout Earth's history"},
+    {"expression": "Climate", "interpretation": "Earth's climate system"},
+    {"expression": "Changed", "interpretation": "Experienced variations, including periods of warming and cooling"}
+  ],
+  "expanded_claim": "Earth's climate has experienced variations throughout its history, including periods of warming and cooling.",
+  "questions": [
+    "Has Earth's climate changed throughout its history?",
+    "What natural mechanisms have driven historical climate changes?",
+    "How do historical climate changes compare with contemporary warming?",
+    "Can historical climate variability explain current global warming?"
+  ],
+  "arguments": [
+    "Current global warming is not primarily caused by human activities.",
+    "Contemporary climate change is not unusual when considered in the context of Earth's history."
+  ]
+}

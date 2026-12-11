@@ -3,40 +3,38 @@
 import { chatJson, ModelOutputError } from './llm.js';
 import { LLMError } from './providers.js';
 
-export const CLAIM_TYPES = new Set(['descriptive_factual', 'causal_attribution', 'predictive', 'policy_value']);
-export const NEED_ORIGINS = ['claim', 'ambiguity', 'assumption', 'implied_argument'];   // also the display order
 export const STANCES = ['supports', 'refutes', 'context'];
-export const MAX_WINDOWS = 8;         // passages shown to the model per evidence need
-export const MAX_NEEDS = 10;
+export const MAX_WINDOWS = 8;         // passages shown to the model per implied argument
+export const MAX_ARGUMENTS = 6;
+export const MAX_QUERIES = 4;
 export const MAX_QUOTE_WORDS = 40;
 export const DEFAULT_WORKERS = 4;     // parallel LLM calls
 
 const isObject = (x) => x !== null && typeof x === 'object' && !Array.isArray(x);
+const strings = (xs) => xs.map((x) => String(x ?? '').trim()).filter(Boolean);
 
-// ---------- stage 1: analysis ----------
+/** 'A01', 'A02' ... the id of the n-th implied argument (1-based). */
+export const argumentId = (n) => `A${String(n).padStart(2, '0')}`;
+
+// ---------- stages 1-3: climate analysis, questions, implied arguments ----------
 export function validateAnalysis(d) {
   const bad = (what) => new ModelOutputError(`LLM output missing or invalid field: ${what}`);
-  const text = (k) => { if (typeof d?.[k] !== 'string') throw bad(k); return d[k]; };
-  const m = d?.type_mismatch;
-  if (!isObject(m)) throw bad('type_mismatch');
-  if (!Array.isArray(d.ambiguities)) throw bad('ambiguities');
-  if (!Array.isArray(d.hidden_assumptions)) throw bad('hidden_assumptions');
+  if (!Array.isArray(d?.key_terms)) throw bad('key_terms');
+  if (typeof d.expanded_claim !== 'string') throw bad('expanded_claim');
+  if (!Array.isArray(d.questions)) throw bad('questions');
+  if (!Array.isArray(d.arguments)) throw bad('arguments');
   const a = {
-    claim_type: text('claim_type'),
-    type_reason: text('type_reason'),
-    literal_meaning: text('literal_meaning'),
-    implied_argument: text('implied_argument'),
-    ambiguities: d.ambiguities.map((x) => {
-      if (typeof x?.term_or_relation !== 'string' || !Array.isArray(x.possible_meanings)) throw bad('ambiguities');
-      return { term_or_relation: x.term_or_relation, possible_meanings: x.possible_meanings.map(String) };
+    key_terms: d.key_terms.map((x) => {
+      if (!isObject(x) || x.expression == null || x.interpretation == null) throw bad('key_terms');
+      return { expression: String(x.expression).trim(), interpretation: String(x.interpretation).trim() };
     }),
-    hidden_assumptions: d.hidden_assumptions.map(String),
-    type_mismatch: {
-      detected: Boolean(m.detected), premise_type: String(m.premise_type),
-      conclusion_type: String(m.conclusion_type), explanation: String(m.explanation),
-    },
+    expanded_claim: d.expanded_claim.trim(),
+    questions: strings(d.questions),
+    arguments: strings(d.arguments).slice(0, MAX_ARGUMENTS),
   };
-  if (!CLAIM_TYPES.has(a.claim_type)) throw new ModelOutputError(`Unknown claim_type: ${a.claim_type}`);
+  if (!a.key_terms.length || !a.expanded_claim) throw new ModelOutputError('The climate analysis (key terms and expanded claim) is empty');
+  if (!a.questions.length) throw new ModelOutputError('No questions were derived from the claim');
+  if (!a.arguments.length) throw new ModelOutputError('No implied arguments were derived from the claim');
   return a;
 }
 
@@ -46,59 +44,64 @@ export async function analyze(cfg, claim, prompts, { signal, fetchImpl } = {}) {
   return { claim, ...data };
 }
 
-// ---------- stage 2a: evidence plan ----------
-export function buildQueries(a) {
-  const queries = [['claim', a.claim]];
-  for (const amb of a.ambiguities) queries.push(['ambiguity', `${amb.term_or_relation}: ${amb.possible_meanings.join('; ')}`]);
-  for (const h of a.hidden_assumptions) queries.push(['assumption', h]);
-  return queries;
+// ---------- stage 4a: how to search for evidence on each argument ----------
+/** Fallback for argument n (1-based): search with the argument and the expanded claim. */
+export function basicNeed(a, n) {
+  const text = a.arguments[n - 1];
+  return { id: argumentId(n), proposition: text, supporting: '', refuting: '',
+           queries: [...new Set([text, a.expanded_claim].filter(Boolean))] };
+}
+export const basicNeeds = (a) => a.arguments.map((_, i) => basicNeed(a, i + 1));
+
+/** One need per argument, in argument order. Malformed or missing plan items fall back to the
+ *  basic need for that argument; a plan with no usable item at all is an error. */
+export function parseNeeds(data, a) {
+  const raw = isObject(data) ? data.arguments : null;
+  if (!Array.isArray(raw)) throw new ModelOutputError("The plan has no 'arguments' list");
+  const planned = new Map();
+  for (const item of raw) {
+    if (!isObject(item) || !Array.isArray(item.queries)) continue;
+    const n = Number.parseInt(item.n, 10);
+    const queries = [...new Set(item.queries.filter((q) => typeof q === 'string' && q.trim()).map((q) => q.trim()))];
+    if (n >= 1 && n <= a.arguments.length && queries.length && !planned.has(n)) {
+      planned.set(n, { ...item, queries: queries.slice(0, MAX_QUERIES) });
+    }
+  }
+  if (!planned.size) throw new ModelOutputError('The plan contains no valid entry for any argument');
+  return a.arguments.map((text, i) => {
+    const p = planned.get(i + 1);
+    if (!p) return basicNeed(a, i + 1);
+    return { id: argumentId(i + 1), proposition: text, supporting: String(p.supporting ?? '').trim(),
+             refuting: String(p.refuting ?? '').trim(), queries: p.queries };
+  });
 }
 
-/** Fallback when the plan cannot be made: one need per query, no support/refute description. */
-export function basicNeeds(a) {
-  return buildQueries(a).map(([kind, q], i) => ({
-    id: `N${i + 1}`, proposition: q, origin: kind, source_text: q, supporting: '', refuting: '', queries: [q],
-  }));
-}
-
-function needFromDict(d) {
-  if (!isObject(d) || d.proposition == null || !Array.isArray(d.queries)) return null;
-  const proposition = String(d.proposition).trim();
-  const queries = [...new Set(d.queries.filter((q) => typeof q === 'string' && q.trim()).map((q) => q.trim()))];
-  if (!proposition || !NEED_ORIGINS.includes(d.origin) || !queries.length) return null;
+export function planPayload(a, documents) {
   return {
-    id: '', proposition, origin: d.origin, source_text: String(d.source_text ?? '').trim(),
-    supporting: String(d.supporting ?? '').trim(), refuting: String(d.refuting ?? '').trim(),
-    queries: queries.slice(0, 4),
+    analysis: {
+      claim: a.claim, expanded_claim: a.expanded_claim, questions: a.questions,
+      arguments: a.arguments.map((argument, i) => ({ n: i + 1, argument })),
+    },
+    available_documents: documents,
   };
 }
 
-export function parseNeeds(data) {
-  const raw = isObject(data) ? data.needs : null;
-  if (!Array.isArray(raw)) throw new ModelOutputError("The plan has no 'needs' list");
-  const needs = raw.map(needFromDict).filter(Boolean);             // malformed items are skipped
-  if (!needs.length) throw new ModelOutputError('The plan contains no valid evidence needs');
-  needs.sort((a, b) => NEED_ORIGINS.indexOf(a.origin) - NEED_ORIGINS.indexOf(b.origin));   // stable: claim first
-  return needs.slice(0, MAX_NEEDS).map((n, i) => ({ ...n, id: `N${i + 1}` }));
-}
-
 export async function makePlan(cfg, analysis, documents, prompts, { signal, fetchImpl } = {}) {
-  const payload = { analysis, available_documents: documents };
-  return chatJson(cfg, prompts.plan, JSON.stringify(payload, null, 1),
-                  { temperature: 0.2, validate: parseNeeds, signal, fetchImpl });
+  return chatJson(cfg, prompts.plan, JSON.stringify(planPayload(analysis, documents), null, 1),
+                  { temperature: 0.2, validate: (d) => parseNeeds(d, analysis), signal, fetchImpl });
 }
 
-/** The evidence plan, or the basic queries (and the reason) if the model cannot make one. */
+/** The search plan for every argument, or basic queries (and the reason) if the model cannot make one. */
 export async function planNeeds(cfg, analysis, documents, prompts, opts) {
   try {
     return { needs: await makePlan(cfg, analysis, documents, prompts, opts), planError: null };
   } catch (e) {
     if (!(e instanceof ModelOutputError || e instanceof LLMError)) throw e;
-    return { needs: basicNeeds(analysis), planError: `Could not plan the evidence search, used basic queries (${e.message})` };
+    return { needs: basicNeeds(analysis), planError: `Could not plan the evidence search, searched with the arguments themselves (${e.message})` };
   }
 }
 
-// ---------- stage 2b: retrieve, extract, verify ----------
+// ---------- stage 4b: retrieve, extract, verify ----------
 export const windowId = (w) => `${w.doc}:${w.lo}-${w.hi}`;
 export const windowText = (w) => w.sentences.map(([, t]) => t).join(' ');
 
@@ -120,9 +123,9 @@ export async function gatherWindows(retriever, need, limit = MAX_WINDOWS) {
 }
 
 export function needPrompt(need, windows) {
-  const lines = [`PROPOSITION: ${need.proposition}`];
-  if (need.supporting) lines.push(`A SOURCE SUPPORTING IT WOULD SAY: ${need.supporting}`);
-  if (need.refuting) lines.push(`A SOURCE REFUTING IT WOULD SAY: ${need.refuting}`);
+  const lines = [`ARGUMENT: ${need.proposition}`];
+  if (need.supporting) lines.push(`A SOURCE IN FAVOUR OF IT WOULD SAY: ${need.supporting}`);
+  if (need.refuting) lines.push(`A SOURCE AGAINST IT WOULD SAY: ${need.refuting}`);
   return `${lines.join('\n')}\n\nPASSAGES:\n${formatWindows(windows)}`;
 }
 
@@ -232,9 +235,9 @@ export function dedupeFindings(entries) {
   return entries.map((e, ei) => ({ ...e, findings: e.findings.filter((_, fi) => !drop.has(`${ei}:${fi}`)) }));
 }
 
-// ---------- the whole evidence run ----------
+// ---------- stage 4: the whole evidence run ----------
 async function ask(cfg, system, need, windows, sources, { signal, fetchImpl }) {
-  const entry = { about: need.origin, need_id: need.id, query: need.proposition,
+  const entry = { argument_id: need.id, argument: need.proposition,
                   supporting: need.supporting, refuting: need.refuting, queries: need.queries, findings: [] };
   try {
     const data = await chatJson(cfg, system, needPrompt(need, windows), { temperature: 0.1, signal, fetchImpl });
@@ -242,13 +245,14 @@ async function ask(cfg, system, need, windows, sources, { signal, fetchImpl }) {
     entry.findings = verified.map((f) => addLink(f, sources));
   } catch (e) {
     if (!(e instanceof ModelOutputError || e instanceof LLMError)) throw e;     // aborts and bugs propagate
-    entry.error = e.message;                                                     // a failing need is recorded, not fatal
+    entry.error = e.message;                                                     // a failing argument is recorded, not fatal
   }
   return entry;
 }
 
-/** Plan, retrieve, extract and verify. `onEntry(entry, done, total)` is called as results arrive,
- *  always in plan order (an entry that finishes early waits for the ones before it). */
+/** Evidence for and against each implied argument: plan, retrieve, extract and verify.
+ *  `onEntry(entry, done, total)` is called as results arrive, always in argument order
+ *  (an entry that finishes early waits for the ones before it). */
 export async function runEvidence(cfg, analysis, retriever, prompts, sources = {},
                                   { signal, fetchImpl, onEntry, workers = DEFAULT_WORKERS } = {}) {
   const io = { signal, fetchImpl };
@@ -273,8 +277,8 @@ export async function runEvidence(cfg, analysis, retriever, prompts, sources = {
   };
   await Promise.all(Array.from({ length: Math.min(Math.max(1, workers), total) }, worker));
 
-  // collapse copies of one finding across documents *within* a need; the same quote can legitimately
-  // appear under several needs (it may support one proposition and refute another)
+  // collapse copies of one finding across documents *within* an argument; the same quote can legitimately
+  // appear under several arguments (it may support one and contradict another)
   const evidence = results.map((e) => dedupeFindings([e])[0]);
   return {
     claim: analysis.claim,

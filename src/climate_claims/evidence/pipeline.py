@@ -3,7 +3,7 @@ from dataclasses import asdict
 
 import requests
 
-from ..analysis.plan import make_plan
+from ..analysis.plan import basic_needs, make_plan
 from ..config import settings
 from ..llm import chat_json, load_prompt
 from ..retrieval.retriever import Retriever
@@ -13,22 +13,7 @@ from .verify import verify
 from ..sources import add_link
 
 
-MAX_WINDOWS = 8       # passages shown to the model per evidence need
-
-
-def build_queries(a: Analysis) -> list[tuple[str, str]]:
-    queries = [("claim", a.claim)]
-    for amb in a.ambiguities:
-        queries.append(("ambiguity", f"{amb.term_or_relation}: " + "; ".join(amb.possible_meanings)))
-    for h in a.hidden_assumptions:
-        queries.append(("assumption", h))
-    return queries
-
-
-def basic_needs(a: Analysis) -> list[EvidenceNeed]:
-    """Fallback when the plan cannot be made: one need per query, no support/refute description."""
-    return [EvidenceNeed(f"N{i}", q, kind, q, "", "", [q])
-            for i, (kind, q) in enumerate(build_queries(a), 1)]
+MAX_WINDOWS = 8       # passages shown to the model per implied argument
 
 
 def format_windows(windows: list[Window]) -> str:
@@ -48,17 +33,17 @@ def gather_windows(retriever: Retriever, need: EvidenceNeed, limit: int = MAX_WI
 
 
 def _prompt(need: EvidenceNeed, windows: list[Window]) -> str:
-    lines = [f"PROPOSITION: {need.proposition}"]
+    lines = [f"ARGUMENT: {need.proposition}"]
     if need.supporting:
-        lines.append(f"A SOURCE SUPPORTING IT WOULD SAY: {need.supporting}")
+        lines.append(f"A SOURCE IN FAVOUR OF IT WOULD SAY: {need.supporting}")
     if need.refuting:
-        lines.append(f"A SOURCE REFUTING IT WOULD SAY: {need.refuting}")
+        lines.append(f"A SOURCE AGAINST IT WOULD SAY: {need.refuting}")
     return "\n".join(lines) + f"\n\nPASSAGES:\n{format_windows(windows)}"
 
 
 def _ask(system: str, need: EvidenceNeed, windows: list[Window]) -> dict:
     """One LLM call + verification. Never raises: a failure is recorded in its own entry."""
-    entry = {"about": need.origin, "need_id": need.id, "query": need.proposition,
+    entry = {"argument_id": need.id, "argument": need.proposition,
              "supporting": need.supporting, "refuting": need.refuting,
              "queries": need.queries, "findings": []}
     try:
@@ -72,27 +57,26 @@ def _ask(system: str, need: EvidenceNeed, windows: list[Window]) -> dict:
 
 
 def plan_needs(analysis: Analysis, retriever) -> tuple[list[EvidenceNeed], str | None]:
-    """The evidence plan, or the basic queries (and the reason) if the model cannot make one."""
+    """The search plan for every argument, or basic queries (and the reason) if the model cannot make one."""
     try:
         return make_plan(analysis, list(retriever.store.doc_hashes())), None
     except (ValueError, requests.RequestException) as e:
-        return basic_needs(analysis), f"Could not plan the evidence search, used basic queries ({e})"
+        return basic_needs(analysis), f"Could not plan the evidence search, searched with the arguments themselves ({e})"
 
 
 def run_evidence(analysis: Analysis, retriever: Retriever | None = None, on_entry=None) -> dict:
-    """Plan, retrieve, extract and verify evidence for the analysis.
+    """Stage 4: evidence for and against each implied argument of the analysis.
 
-    1. The plan turns the analysis into evidence needs (propositions + what supporting and
-       refuting evidence would say + queries). If it fails, the basic queries are used.
+    1. The plan says, per argument, what supporting and contradicting evidence would say and
+       how to search for it. If it fails, each argument is searched with its own wording.
     2. Retrieval runs sequentially in the calling thread (the index and the embedding model
        are not shared across threads); the slow LLM calls run in parallel (`settings.llm_workers`).
 
     `on_entry(entry, done, total)` is called from the calling thread so a caller (the web app)
-    can show results as they arrive. Entries are always delivered in plan order (the claim
-    first, then the implied argument, ambiguities, assumptions): an entry that finishes early
-    waits for the ones before it. `done` counts needs already answered, so progress is never
-    held back. The returned `evidence` list is in the same order. A failing need is recorded,
-    not fatal.
+    can show results as they arrive. Entries are always delivered in argument order (A01, A02
+    ...): an entry that finishes early waits for the ones before it. `done` counts arguments
+    already answered, so progress is never held back. The returned `evidence` list is in the
+    same order. A failing argument is recorded, not fatal.
     """
     retriever = retriever or Retriever()
     system = load_prompt("evidence")
@@ -111,8 +95,8 @@ def run_evidence(analysis: Analysis, retriever: Retriever | None = None, on_entr
                     on_entry(results[next_to_emit], done, total)
                 next_to_emit += 1
 
-    # collapse copies of one finding across documents *within* a need; the same quote can
-    # legitimately appear under several needs (it may support one proposition and refute another)
+    # collapse copies of one finding across documents *within* an argument; the same quote can
+    # legitimately appear under several arguments (it may support one and contradict another)
     evidence = [dedupe_findings([e])[0] for e in results]
     return {
         "claim": analysis.claim,

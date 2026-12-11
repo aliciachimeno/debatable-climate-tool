@@ -2,7 +2,7 @@ import requests
 
 from climate_claims.analysis import plan
 from climate_claims.evidence import pipeline
-from climate_claims.schemas import Ambiguity, Analysis, TypeMismatch, Window
+from climate_claims.schemas import Analysis, KeyTerm, Window
 
 
 class FakeStore:
@@ -18,11 +18,8 @@ class FakeRetriever:
 
 
 def make_analysis():
-    return Analysis(
-        claim="c", claim_type="descriptive_factual", type_reason="", literal_meaning="",
-        implied_argument="", ambiguities=[Ambiguity("t", ["a", "b"])],
-        hidden_assumptions=["h1", "h2"],
-        type_mismatch=TypeMismatch(False, "", "", ""))
+    return Analysis(claim="c", key_terms=[KeyTerm("c", "cc")], expanded_claim="e",
+                    questions=["q"], arguments=["a1", "h1", "a3"])
 
 
 def test_order_preserved_and_errors_isolated(monkeypatch):
@@ -39,9 +36,9 @@ def test_order_preserved_and_errors_isolated(monkeypatch):
     monkeypatch.setattr(pipeline, "load_prompt", lambda name: "sys")
 
     out = pipeline.run_evidence(make_analysis(), FakeRetriever())
-    kinds = [e["about"] for e in out["evidence"]]
-
-    assert kinds == ["claim", "ambiguity", "assumption", "assumption"]
-    assert "error" in out["evidence"][2]               # h1 timed out, run continued
+    assert [e["argument_id"] for e in out["evidence"]] == ["A01", "A02", "A03"]
+    assert [e["argument"] for e in out["evidence"]] == ["a1", "h1", "a3"]
+    assert out["plan_error"].startswith("Could not plan the evidence search")
+    assert "error" in out["evidence"][1]               # h1 timed out, run continued
     assert out["evidence"][0]["findings"][0]["pages"] == [1]
-    assert out["evidence"][3]["findings"]               # h2 ok
+    assert out["evidence"][2]["findings"]               # a3 ok

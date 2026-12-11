@@ -3,16 +3,10 @@ import { createBrowserBackend } from "./js/browser-backend.js";
 import { initSettings } from "./js/settings.js";
 
 const $ = (id) => document.getElementById(id);
-const TYPE_LABEL = {
-  descriptive_factual: "Descriptive / factual", causal_attribution: "Causal attribution",
-  predictive: "Predictive", policy_value: "Policy / value",
-};
-const ABOUT_LABEL = { claim: "THE CLAIM", implied_argument: "IMPLIED ARGUMENT", ambiguity: "AMBIGUITY", assumption: "ASSUMPTION" };
-const STANCE_LABEL = { supports: "Supports this", refutes: "Contradicts this", context: "Context" };
-// Evidence is shown one group at a time: the claim first, the rest behind a button.
-const EVIDENCE_GROUPS = [["claim", "The claim"], ["ambiguity", "Ambiguities"],
-  ["assumption", "Assumptions"], ["implied_argument", "Implied argument"]];
-let evidenceGroup = "claim";
+const STAGES = ["analysis", "questions", "arguments", "evidence"];
+const STANCE_GROUPS = [["supports", "Evidence in favour"], ["refutes", "Evidence against"], ["context", "Context"]];
+let evidenceArgument = null;     // the argument shown in the evidence tab (A01, A02 ...)
+let evidenceView = null;         // re-renders the evidence tab with the latest entries
 
 let run = 0;            // increments with every new claim, so stale responses are ignored
 let abort = null;       // cancels the requests of the claim being replaced
@@ -33,76 +27,98 @@ function el(tag, props = {}, ...kids) {
 }
 function clear(node) { node.replaceChildren(); return node; }
 
-/* ---------- tabs ---------- */
+/* ---------- tabs: one per stage ---------- */
 function showTab(name) {
-  for (const t of ["debate", "evidence"]) {
+  for (const t of STAGES) {
     const on = t === name;
     $("tab-" + t).setAttribute("aria-selected", on);
     $("tab-" + t).tabIndex = on ? 0 : -1;
     $("panel-" + t).hidden = !on;
   }
 }
-$("tab-debate").onclick = () => showTab("debate");
-$("tab-evidence").onclick = () => showTab("evidence");
+for (const t of STAGES) $("tab-" + t).onclick = () => showTab(t);
 document.querySelector(".tabs").addEventListener("keydown", (e) => {
   if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
-  const next = $("tab-debate").getAttribute("aria-selected") === "true" ? "evidence" : "debate";
+  const now = STAGES.findIndex((t) => $("tab-" + t).getAttribute("aria-selected") === "true");
+  const next = STAGES[(now + (e.key === "ArrowRight" ? 1 : STAGES.length - 1)) % STAGES.length];
   showTab(next); $("tab-" + next).focus();
 });
 
-/* ---------- claim with the ambiguous terms marked ---------- */
-function claimNodes(claim, ambiguities) {
+/* ---------- claim with its key expressions marked ---------- */
+function claimNodes(claim, terms) {
   const spans = [];
-  ambiguities.forEach((a, i) => {
-    const at = claim.toLowerCase().indexOf((a.term_or_relation || "").toLowerCase());
-    if (at >= 0 && a.term_or_relation) spans.push({ s: at, e: at + a.term_or_relation.length, n: i + 1 });
+  const lower = claim.toLowerCase();
+  terms.forEach((t) => {
+    const at = t.expression ? lower.indexOf(t.expression.toLowerCase()) : -1;
+    if (at >= 0) spans.push({ s: at, e: at + t.expression.length });
   });
   spans.sort((a, b) => a.s - b.s);
   const out = []; let pos = 0;
   for (const sp of spans) {
-    if (sp.s < pos) continue;                       // overlapping term: skip
-    out.push(claim.slice(pos, sp.s), el("mark", { text: claim.slice(sp.s, sp.e) }), el("sup", { class: "n", text: sp.n }));
+    if (sp.s < pos) continue;                       // overlapping expression: skip
+    out.push(claim.slice(pos, sp.s), el("mark", { text: claim.slice(sp.s, sp.e) }));
     pos = sp.e;
   }
   out.push(claim.slice(pos));
   return out;
 }
 
-/* ---------- debate (analysis) ---------- */
-function row(label, content) {
-  return el("div", { class: "row" }, el("h2", { text: label }), content);
-}
-function renderDebate(a) {
-  const panel = clear($("panel-debate"));
-  const rows = [
-    row("LITERAL MEANING", el("p", { text: a.literal_meaning })),
-    row("AMBIGUITIES", a.ambiguities.length
-      ? el("ul", {}, a.ambiguities.map((x, i) => el("li", {},
-          el("span", { class: "num", text: i + 1 }), el("b", { text: `“${x.term_or_relation}”` }),
-          el("span", { class: "sub", text: " — " + x.possible_meanings.join("; ") }))))
-      : el("p", { class: "sub", text: "None found." })),
-    row("HIDDEN ASSUMPTIONS", el("ul", {}, a.hidden_assumptions.map((h) => el("li", { text: h })))),
+/* ---------- stages 1-3 ---------- */
+const argLabel = (id) => `Argument ${id.slice(1)}`;
+const pad = (n) => String(n).padStart(2, "0");
+
+function stageHead(n, title, objective) {
+  return [
+    el("div", { class: "sheet-head mono" }, el("span", { text: `STAGE ${pad(n)} · ${title.toUpperCase()}` })),
+    el("p", { class: "objective", text: objective }),
   ];
-  const m = a.type_mismatch;
-  if (m && m.detected) {
-    rows.push(row("TYPE CHECK", el("p", {},
-      el("b", { text: `${m.premise_type} → ${m.conclusion_type}. ` }), m.explanation)));
-  }
-  rows.push(row("IMPLIED ARGUMENT", el("p", { text: a.implied_argument })));   // always last
-  panel.append(
-    el("div", { class: "sheet-head mono" }, el("span", { text: "CLAIM UNDER ANALYSIS" }),
-      el("span", { text: "TYPE · " + (TYPE_LABEL[a.claim_type] || a.claim_type).toUpperCase(), title: a.type_reason })),
-    el("h1", { class: "claim-text" }, claimNodes(a.claim, a.ambiguities)),
-    el("div", { class: "rows" }, rows),
-    el("div", { class: "foot" }, el("span", { text: "Next: what the official sources say." }),
-      el("button", { class: "btn", type: "button", text: "Scientific evidence →", onclick: () => showTab("evidence") })),
-  );
 }
-function renderDebateLoading(claim) {
-  clear($("panel-debate")).append(
-    el("div", { class: "sheet-head mono" }, el("span", { text: "CLAIM UNDER ANALYSIS" })),
-    el("h1", { class: "claim-text", text: claim }),
-    el("p", { class: "loading", role: "status", text: "Reading the claim…", style: "margin-top:32px" }));
+function nextButton(label, tab) {
+  return el("div", { class: "foot" }, el("span", { text: "Next stage" }),
+    el("button", { class: "btn", type: "button", text: label + " →", onclick: () => showTab(tab) }));
+}
+
+function renderAnalysis(a) {
+  clear($("panel-analysis")).append(
+    ...stageHead(1, "Climate analysis", "Expand the original claim in context, establish its literal meaning and identify the key concepts."),
+    el("h1", { class: "claim-text" }, claimNodes(a.claim, a.key_terms)),
+    el("table", { class: "terms" },
+      el("thead", {}, el("tr", {}, el("th", { scope: "col", text: "Original expression" }), el("th", { scope: "col", text: "Expanded interpretation" }))),
+      el("tbody", {}, a.key_terms.map((t) => el("tr", {}, el("th", { scope: "row", text: t.expression }), el("td", { text: t.interpretation }))))),
+    el("div", { class: "expanded" }, el("h2", { class: "mono", text: "EXPANDED CLAIM" }), el("p", { text: a.expanded_claim })),
+    nextButton("Questions arising from the claim", "questions"));
+}
+
+function renderQuestions(a) {
+  clear($("panel-questions")).append(
+    ...stageHead(2, "Questions arising from the claim", "Transform the claim into scientific and analytical questions that need investigating."),
+    el("p", { class: "claim-text small", text: a.expanded_claim }),
+    el("ol", { class: "numbered" }, a.questions.map((q, i) =>
+      el("li", {}, el("span", { class: "num mono", text: pad(i + 1) }), el("span", { text: q })))),
+    nextButton("Implied arguments", "arguments"));
+}
+
+function renderArguments(a) {
+  clear($("panel-arguments")).append(
+    ...stageHead(3, "Implied and debatable arguments", "Arguments someone might derive from the claim, particularly when it is used in the wider climate debate."),
+    el("p", { class: "claim-text small", text: a.claim }),
+    el("ol", { class: "numbered args" }, a.arguments.map((text, i) => {
+      const id = "A" + pad(i + 1);
+      return el("li", {},
+        el("span", { class: "num mono", text: argLabel(id).toUpperCase() }),
+        el("span", { class: "arg-text", text }),
+        el("button", { class: "link-btn small", type: "button", text: "Evidence →",
+          onclick: () => { evidenceArgument = id; evidenceView?.(); showTab("evidence"); } }));
+    })),
+    nextButton("Scientific evidence", "evidence"));
+}
+
+function renderLoading(claim) {
+  for (const t of ["analysis", "questions", "arguments"]) {
+    clear($("panel-" + t)).append(
+      el("h1", { class: "claim-text", text: claim }),
+      el("p", { class: "loading", role: "status", text: "Reading the claim…", style: "margin-top:32px" }));
+  }
 }
 function renderError(panel, message, retry) {
   panel.append(el("p", { class: "errline", role: "alert", text: message }),
@@ -129,51 +145,56 @@ function findingNode(f) {
     el("p", { class: "stmt", text: f.statement }),
     el("blockquote", { text: `“${f.quote}”` }),
     el("div", { class: "meta" },
-      STANCE_LABEL[f.stance] ? el("span", { class: "stance " + f.stance, text: STANCE_LABEL[f.stance] }) : null,
       referenceNode(f),
       strength.length ? el("span", { class: "strength", text: strength.join(" · ") }) : null),
     also.length ? el("details", { class: "also" },
       el("summary", { text: `Also stated in ${also.length} other ${also.length === 1 ? "document" : "documents"}` }),
       el("ul", {}, also.map((o) => el("li", { text: `${prettyDoc(o.document)} · ${pageText(o.pages)}` })))) : null);
 }
+const stanceOf = (f) => (STANCE_GROUPS.some(([k]) => k === f.stance) ? f.stance : "context");
+
 function entryNode(e) {
+  const groups = STANCE_GROUPS.map(([key, title]) => [key, title, e.findings.filter((f) => stanceOf(f) === key)]);
   return el("section", { class: "q" },
-    el("h2", {}, el("span", { class: "tag", text: ABOUT_LABEL[e.about] || e.about.toUpperCase() }), e.query),
-    e.findings.map(findingNode),
-    e.error ? el("p", { class: "errline", text: "The model could not answer this question (" + e.error + ")." })
-      : !e.findings.length ? el("p", { class: "empty", text: "No verified evidence in the indexed documents." }) : null);
+    el("h2", {}, el("span", { class: "tag", text: argLabel(e.argument_id).toUpperCase() }), e.argument),
+    e.error ? el("p", { class: "errline", text: "The model could not search this argument (" + e.error + ")." })
+      : !e.findings.length ? el("p", { class: "empty", text: "No verified evidence in the indexed documents." })
+      : groups.filter(([key, , fs]) => fs.length || key !== "context").map(([key, title, fs]) =>
+          el("div", { class: "stance-group " + key },
+            el("h3", { class: "mono" }, el("span", { class: "stance " + key, text: title }), el("span", { class: "muted", text: String(fs.length) })),
+            fs.length ? fs.map(findingNode)
+              : el("p", { class: "empty", text: key === "supports" ? "No evidence in favour was found in the indexed documents." : "No evidence against was found in the indexed documents." }))));
 }
-function renderEvidence(claim, entries, state) {
+
+function renderEvidence(analysis, entries, state) {
+  evidenceView = () => renderEvidence(analysis, entries, state);
+  const ids = analysis.arguments.map((_, i) => "A" + pad(i + 1));
+  if (!ids.includes(evidenceArgument)) evidenceArgument = ids[0];
   const panel = clear($("panel-evidence"));
   panel.append(
-    el("div", { class: "sheet-head mono" }, el("span", { text: "EVIDENCE FROM OFFICIAL DOCUMENTS" }),
-      el("span", { text: "EVERY QUOTE VERIFIED AGAINST THE SOURCE" })),
-    el("p", { class: "claim-text small", text: claim }));
+    ...stageHead(4, "Scientific evidence", "Evidence in favour of and against each implied argument, quoted from official documents. Every quote is verified against its source."),
+    el("p", { class: "claim-text small", text: analysis.claim }));
   if (state.running) {
     const pct = state.total ? Math.round((100 * state.done) / state.total) : 5;
     panel.append(el("div", { class: "progress", role: "status" },
-      el("span", { class: "mono muted", text: state.total ? `SEARCHING OFFICIAL DOCUMENTS · ${state.done} OF ${state.total}` : (state.status || "SEARCHING OFFICIAL DOCUMENTS…").toUpperCase() }),
+      el("span", { class: "mono muted", text: state.total ? `SEARCHING OFFICIAL DOCUMENTS · ${state.done} OF ${state.total} ARGUMENTS` : (state.status || "SEARCHING OFFICIAL DOCUMENTS…").toUpperCase() }),
       el("div", { class: "bar" }, el("i", { style: `width:${pct}%` }))));
   }
-  // one button per group; while the search runs all show, afterwards only groups that exist
-  const groups = EVIDENCE_GROUPS.filter(([key]) => state.running || entries.some((e) => e.about === key));
-  if (!groups.some(([key]) => key === evidenceGroup)) evidenceGroup = groups.length ? groups[0][0] : "claim";
-  if (groups.length) {
-    panel.append(el("div", { class: "chips", role: "tablist", "aria-label": "Evidence by question" },
-      groups.map(([key, label]) => {
-        const items = entries.filter((e) => e.about === key);
-        const n = items.reduce((sum, e) => sum + e.findings.length, 0);
-        return el("button", {
-          class: "chip", type: "button", role: "tab", "aria-selected": key === evidenceGroup ? "true" : "false",
-          onclick: () => { evidenceGroup = key; renderEvidence(claim, entries, state); },
-        }, label, el("span", { class: "count mono", text: items.length ? String(n) : "…" }));
-      })));
-  }
+  panel.append(el("div", { class: "chips", role: "tablist", "aria-label": "Evidence by argument" },
+    ids.map((id) => {
+      const e = entries.find((x) => x.argument_id === id);
+      const count = (k) => e ? e.findings.filter((f) => stanceOf(f) === k).length : 0;
+      return el("button", {
+        class: "chip", type: "button", role: "tab", "aria-selected": id === evidenceArgument ? "true" : "false",
+        title: analysis.arguments[ids.indexOf(id)],
+        onclick: () => { evidenceArgument = id; renderEvidence(analysis, entries, state); },
+      }, argLabel(id), el("span", { class: "count mono", text: e ? `${count("supports")} for · ${count("refutes")} against` : "…" }));
+    })));
   if (state.notice) panel.append(el("p", { class: "empty", role: "status", text: state.notice }));
-  const shown = entries.filter((e) => e.about === evidenceGroup);
-  const body = el("div", { class: "rows" }, shown.length || !state.running ? shown.map(entryNode)
-    : el("p", { class: "loading", role: "status", text: "Searching this part…", style: "margin-top:24px" }));
-  panel.append(body);
+  const shown = entries.find((e) => e.argument_id === evidenceArgument);
+  panel.append(el("div", { class: "rows" }, shown ? entryNode(shown)
+    : state.running ? el("p", { class: "loading", role: "status", text: "Searching for evidence on this argument…", style: "margin-top:24px" })
+    : null));
   if (state.error) renderError(panel, "Could not complete the evidence search: " + state.error, state.retry);
   const total = entries.reduce((n, e) => n + e.findings.length, 0);
   const badge = $("evidence-badge");
@@ -185,22 +206,21 @@ function renderEvidence(claim, entries, state) {
 const aborted = (err) => err && err.name === "AbortError";
 
 async function startEvidence(analysis, myRun, signal) {
-  const claim = analysis.claim;
   let entries = [];
   const retry = () => startEvidence(analysis, myRun, signal);
-  renderEvidence(claim, entries, { running: true, done: 0, total: 0 });
+  renderEvidence(analysis, entries, { running: true, done: 0, total: 0 });
   try {
     await backend.evidence(analysis, {
       signal,
       onUpdate: (u) => {
         if (myRun !== run) return;
         entries = u.entries;
-        renderEvidence(claim, entries, { ...u, retry });
+        renderEvidence(analysis, entries, { ...u, retry });
       },
     });
   } catch (err) {
     if (myRun !== run || aborted(err)) return;
-    renderEvidence(claim, entries, { running: false, error: err.message, retry });
+    renderEvidence(analysis, entries, { running: false, error: err.message, retry });
   }
 }
 
@@ -212,27 +232,29 @@ async function analyseClaim(claim) {
   const { signal } = abort;
   $("home").hidden = true; $("result").hidden = false; $("new-claim").hidden = false; $("tagline").hidden = true;
   $("evidence-badge").hidden = true;
-  evidenceGroup = "claim";
-  clear($("panel-evidence"));
-  showTab("debate");
+  evidenceArgument = null; evidenceView = null;
+  clear($("panel-evidence")).append(el("p", { class: "empty", text: "The evidence search starts once the implied arguments are ready." }));
+  showTab("analysis");
 
   if (backend.needsSettings && !settings.ready()) {
-    clear($("panel-debate")).append(el("h1", { class: "claim-text", text: claim }));
-    renderError($("panel-debate"), "Connect a language model first: open the “Language model” box at the top right, add your API key and the model name, then try again.", () => analyseClaim(claim));
+    clear($("panel-analysis")).append(el("h1", { class: "claim-text", text: claim }));
+    renderError($("panel-analysis"), "Connect a language model first: open the “Language model” box at the top right, add your API key and the model name, then try again.", () => analyseClaim(claim));
     settings.open();
     return;
   }
-  renderDebateLoading(claim);
+  renderLoading(claim);
   try {
     backend.prepare();               // browser mode: start loading the index while the model reads the claim
     const analysis = await backend.analyze(claim, { signal });
     if (myRun !== run) return;
-    renderDebate(analysis);
+    renderAnalysis(analysis); renderQuestions(analysis); renderArguments(analysis);
     startEvidence(analysis, myRun, signal);          // evidence loads in the background
   } catch (err) {
     if (myRun !== run || aborted(err)) return;
-    clear($("panel-debate")).append(el("h1", { class: "claim-text", text: claim }));
-    renderError($("panel-debate"), err.message, () => analyseClaim(claim));
+    for (const t of ["analysis", "questions", "arguments"]) {
+      clear($("panel-" + t)).append(el("h1", { class: "claim-text", text: claim }));
+      renderError($("panel-" + t), err.message, () => analyseClaim(claim));
+    }
   }
 }
 
@@ -258,6 +280,9 @@ $("claim").addEventListener("keydown", (e) => {
   if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); $("claim-form").requestSubmit(); }
 });
 $("new-claim").onclick = reset;
+for (const b of document.querySelectorAll("[data-example]")) {
+  b.onclick = () => { $("claim").value = b.dataset.example; $("claim").focus(); };
+}
 document.querySelector(".brand").addEventListener("click", (e) => { e.preventDefault(); reset(); });
 
 /* ---------- which backend? ---------- */
